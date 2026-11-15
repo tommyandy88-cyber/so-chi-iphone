@@ -141,6 +141,13 @@ const ignored = new Set(['dong','ft','huf','forint','forints','vnd','la','khoang
 
 function parseNumeric(s) {
   const v = s.replace(/\s/g,'').replace(/_/g,'');
+  // The speech engine sometimes merges two numbers into a malformed decimal,
+  // e.g. "1.801.8". Never silently reinterpret it as 1801.8 HUF.
+  const separators=(v.match(/[.,]/g)||[]);
+  if(separators.length>1 &&
+     !/^-?\d{1,3}(?:[.,]\d{3})+$/.test(v) &&
+     separators[0]===separators[separators.length-1])
+    throw new Error('Số có nhiều dấu phân cách không rõ nghĩa: '+v);
   if (/^-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?$/.test(v)) {
     const pieces = v.split(/[.,]/);
     // Monetary input with grouped thousands; choose grouping if all remaining groups are 3 digits.
@@ -260,8 +267,15 @@ function splitSpokenAmounts(phrase) {
   return groups;
 }
 
+function normalizeAppleAdditionWord(text) {
+  // Apple Vietnamese Dictate Text often writes "con" for spoken "cộng".
+  // Apply this only between recognizable amount tokens, not to a lone word.
+  const amountToken='(?:\\d[\\d.,]*|khong|mot|hai|ba|bon|tu|nam|lam|sau|bay|tam|chin|muoi|chuc|tram|ngan|nghin|trieu|ty)';
+  const pattern=new RegExp('\\b('+amountToken+')\\s+con\\s+(?='+amountToken+'\\b)','g');
+  return fold(text).replace(pattern, (_,before)=>before+' cong ');
+}
 function parseTranscript(text) {
-  let normalized=fold(text).replace(/\b(oi|nhe|nha|di|giup|toi|cho|voi|nao)\b/g,' ')
+  let normalized=normalizeAppleAdditionWord(text).replace(/\b(oi|nhe|nha|di|giup|toi|cho|voi|nao)\b/g,' ')
     .replace(/\b(ngan|nghin|ngan dong|nghin dong)\b/g, x=>x)
     .replace(/\s+/g,' ').trim();
   if(!normalized) throw new Error('Không nghe thấy số');
@@ -330,7 +344,7 @@ function parseSingleAddition(text) {
   return items[0];
 }
 function makeReviewDraft(text) {
-  let normalized=fold(text).replace(/[＋﹢]/g,'+');
+  let normalized=normalizeAppleAdditionWord(text).replace(/[＋﹢]/g,'+');
   normalized=normalized.replace(/\b(cong them|cong vao|them vao)\b/g,'cong')
     .replace(/\b(bang bao nhieu|bang may|bang|ket qua|duoc|tiep tuc|tiep theo)\b/g,' ').trim();
   // Partial confirmation only safe for pure additions; no silent reorder or miscalculation.
@@ -478,7 +492,7 @@ function parseAndAdd(text,source){
     if(draft){
       pendingReview=draft;saveReview();renderReview();
       const {errors}=reviewStatus();
-      warning(`Đã nhận ${draft.pieces.length-errors.length} số, có ${errors.length} khoản nghe sai. Sửa riêng khoản đó ở phần màu vàng bên dưới rồi xác nhận. Không khoản nào bị bỏ hoặc cộng thiếu.`);
+      warning(`Đã nhận rõ ${reviewStatus().valid.reduce((n,x)=>n+x.entries.length,0)} khoản, còn ${errors.length} cụm chưa rõ. Kiểm tra từng cụm trong phần màu vàng rồi xác nhận; không tự đoán số tiền.`);
       $('reviewSection').scrollIntoView?.({behavior:'smooth',block:'nearest'});
       showToast('Có một khoản cần sửa trước khi tính');
     }else{
